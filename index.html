@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>行程演算模擬器 Process Calculus Simulator</title>
+<style>
+:root{--bg:#10131d;--card:#1b2033;--ink:#e9ecf7;--mut:#a3aec9;--acc:#6ee7a8;--acc2:#7ab8ff;--ok:#5ee08a;--bad:#ff7a7a;--line:#2e3757}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 6px;max-width:1080px;margin:auto}h1{margin:0;font-size:1.55rem}h1 span{color:var(--acc)}
+.sub{color:var(--mut)}main{max-width:1080px;margin:auto;padding:12px 16px 40px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+label{display:block;font-size:.85rem;color:var(--mut);margin:10px 0 4px}
+input,select,textarea{width:100%;padding:10px;border-radius:9px;border:1px solid var(--line);background:#0c101e;color:var(--ink);font-size:1rem;font-family:ui-monospace,monospace}
+button{background:var(--acc);color:#06280f;border:0;border-radius:9px;padding:10px 16px;font-weight:700;cursor:pointer;margin:8px 6px 0 0}
+button.ghost{background:#28335a;color:var(--ink)}button.step{background:#28335a;color:var(--ink);font-family:ui-monospace,monospace;font-weight:400}
+.grid{display:grid;grid-template-columns:1fr;gap:14px}@media(min-width:820px){.grid{grid-template-columns:1fr 1fr}}
+.stats{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.stat{background:#0c101e;border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:.9rem}.stat b{color:var(--acc2)}
+canvas{width:100%;height:auto;background:#0c101e;border-radius:10px;border:1px solid var(--line)}
+.mono{font-family:ui-monospace,monospace;word-break:break-all}.ok{color:var(--ok);font-weight:700}.bad{color:var(--bad);font-weight:700}
+.mut{color:var(--mut);font-size:.9rem}.scroll{overflow:auto;max-height:300px}
+table{border-collapse:collapse;width:100%;font-size:.88rem;font-family:ui-monospace,monospace}th,td{border-bottom:1px solid var(--line);padding:5px 8px;text-align:left}
+footer{max-width:1080px;margin:auto;padding:0 16px 30px;color:var(--mut);font-size:.85rem}
+</style>
+</head>
+<body>
+<header>
+<h1>🔀 行程演算模擬器 <span>Process Calculus Simulator</span></h1>
+<p class="sub">CCS（Milner）標籤轉移系統 LTS 探索器：前綴、選擇、平行同步、限制、重新標記與遞迴常數；強／弱互模擬（bisimulation）以分割細化（partition refinement）計算最大互模擬。</p>
+</header>
+<main>
+<section class="card">
+<label for="preset">預設範例 Preset</label>
+<select id="preset">
+<option value="choice">選擇時機：a.(b.0+c.0) vs a.b.0+a.c.0（trace 等價但不互模擬）</option>
+<option value="tau">內部動作：tau.a.0 vs a.0（弱互模擬、非強互模擬）</option>
+<option value="sync">同步通訊：(a.0 | 'a.b.0) \ {a} vs tau.b.0</option>
+<option value="buffer">一格緩衝區遞迴：Buf = in.'out.Buf</option>
+<option value="vending">販賣機 vs 規格</option>
+<option value="custom">自訂</option>
+</select>
+<label for="defs">常數定義（每行 Name = 行程；可留空）</label>
+<textarea id="defs" rows="2"></textarea>
+<label for="procP">行程 P</label>
+<input id="procP" value="a.(b.0 + c.0)">
+<label for="procQ">行程 Q</label>
+<input id="procQ" value="a.b.0 + a.c.0">
+<p class="mut">語法：<span class="mono">0</span> 停止、<span class="mono">a.P</span> 輸入、<span class="mono">'a.P</span> 輸出、<span class="mono">tau.P</span> 內部、<span class="mono">P+Q</span> 選擇、<span class="mono">P|Q</span> 平行、<span class="mono">P\{a,b}</span> 限制、<span class="mono">P[a-&gt;b]</span> 重新標記、大寫開頭為常數。優先序：前綴 &gt; 平行 &gt; 選擇。</p>
+<div>
+<button id="run">探索 LTS 並檢查互模擬</button>
+</div>
+<p id="msg" class="mut" role="status"></p>
+<div class="stats" id="stats"></div>
+</section>
+
+<div class="grid">
+<section class="card"><h2>P 的 LTS</h2><canvas id="cvP" width="640" height="420"></canvas>
+<h3>逐步執行 P（點按轉移）</h3>
+<p class="mono" id="curP"></p><div id="stepsP"></div>
+<button id="resetP" class="ghost">回到 P 起始狀態</button>
+</section>
+<section class="card"><h2>Q 的 LTS</h2><canvas id="cvQ" width="640" height="420"></canvas>
+<h3>轉移表（P ∪ Q）</h3>
+<div class="scroll"><table id="trans"><thead><tr><th>來源</th><th>動作</th><th>目標</th></tr></thead><tbody></tbody></table></div>
+</section>
+</div>
+
+<section class="card"><h2>分割細化過程</h2>
+<div id="blocks" class="mono mut"></div>
+<p class="mut">演算法：把 P、Q 的狀態放進同一個不交聯集 LTS，初始分割為單一區塊，反覆依「每個動作能到達哪些區塊」的簽章切分，直到穩定——得到的最大不動點就是強互模擬。弱互模擬先做 τ 飽和（τ* 閉包與弱轉移 a ⇒ τ*·a·τ*），再在飽和 LTS 上做強互模擬。死結＝無出邊的狀態（0 是正常停止，也算無出邊，請看標籤）。探索上限 200 個狀態，超過會截斷並標示——遞迴行程如 a.A 的狀態空間有限，但 A = a.(A|A) 這類會無限增長。</p>
+</section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途，示範 CCS 與互模擬的教學模型；未實作值傳遞（π 演算）、公平性與即時性語意，狀態上限與截斷如上所述，勿用於正式協定驗證。所有計算皆在本機瀏覽器完成。</footer>
+
+<script>
+"use strict";
+/* ---------- CCS parser ----------
+   AST: {t:'nil'} {t:'pre',act,next} {t:'choice',l,r} {t:'par',l,r}
+        {t:'res',p,set:[names]} {t:'rel',p,map:{from:to}} {t:'const',name}
+   act: 'tau' | name (input) | "'"+name (output)                    */
+function tokenizeCCS(s){
+  const t=[];let i=0;
+  while(i<s.length){
+    const c=s[i];
+    if(/\s/.test(c)){i++;continue;}
+    if(s.startsWith("->",i)){t.push({k:"->"});i+=2;continue;}
+    if("()+|\\{},[].'".includes(c)){t.push({k:c});i++;continue;}
+    if(/[A-Za-z_]/.test(c)){let j=i;while(j<s.length&&/[A-Za-z0-9_]/.test(s[j]))j++;
+      t.push({k:"id",v:s.slice(i,j)});i=j;continue;}
+    if(c==="0"){t.push({k:"nil"});i++;continue;}
+    throw new Error("無法辨識的字元："+c);
+  }
+  t.push({k:"eof"});return t;
+}
+function parseCCS(s){
+  const t=tokenizeCCS(s);let p=0;
+  const peek=()=>t[p],eat=k=>{if(t[p].k!==k)throw new Error("預期 "+k+"，得到 "+t[p].k);p++;};
+  function choice(){let a=par();while(peek().k==="+"){p++;a={t:"choice",l:a,r:par()};}return a;}
+  function par(){let a=unary();while(peek().k==="|"){p++;a={t:"par",l:a,r:unary()};}return a;}
+  function unary(){ // restriction/relabel bind looser than a prefix chain: a.0\{a} restricts the whole a.0
+    let a=prefix();
+    for(;;){
+      if(peek().k==="\\"){p++;eat("{");const set=[];
+        while(peek().k!=="}"){if(peek().k!=="id")throw new Error("限制集合需為名稱");
+          set.push(t[p++].v);if(peek().k===",")p++;}
+        eat("}");a={t:"res",p:a,set};}
+      else if(peek().k==="["){p++;const map={};
+        while(peek().k!=="]"){const from=t[p++];if(from.k!=="id")throw new Error("重新標記需為名稱");
+          eat("->");const to=t[p++];if(to.k!=="id")throw new Error("重新標記需為名稱");
+          map[from.v]=to.v;if(peek().k===",")p++;}
+        eat("]");a={t:"rel",p:a,map};}
+      else break;
+    }
+    return a;
+  }
+  function prefix(){
+    const tk=peek();
+    if(tk.k==="("){p++;const e=choice();eat(")");return e;}
+    if(tk.k==="nil"){p++;return{t:"nil"};}
+    if(tk.k==="'"){p++;const id=t[p++];if(id.k!=="id")throw new Error("' 後需為動作名稱");
+      eat(".");return{t:"pre",act:"'"+id.v,next:prefix()};}
+    if(tk.k==="id"){
+      p++;
+      if(peek().k==="."){p++;return{t:"pre",act:tk.v,next:prefix()};}
+      if(/^[A-Z]/.test(tk.v))return{t:"const",name:tk.v};
+      throw new Error("小寫名稱 "+tk.v+" 需作前綴（"+tk.v+".P）");
+    }
+    throw new Error("行程格式錯誤，遇到 "+tk.k);
+  }
+  const e=choice();if(peek().k!=="eof")throw new Error("行程尾端有多餘內容");
+  return e;
+}
+function parseDefs(text){
+  const defs={};
+  text.split(/\n/).forEach(line=>{
+    line=line.trim();if(!line)return;
+    const m=line.match(/^([A-Z][A-Za-z0-9_]*)\s*=\s*(.+)$/);
+    if(!m)throw new Error("定義格式應為 Name = 行程："+line);
+    defs[m[1]]=parseCCS(m[2]);
+  });
+  return defs;
+}
+/* Canonical printing (also the state identity key), with light simplification. */
+function show(p){
+  switch(p.t){
+    case "nil":return "0";
+    case "const":return p.name;
+    case "pre":return p.act+"."+showWrapped(p.next,"pre");
+    case "choice":{
+      const parts=[];(function flat(x){if(x.t==="choice"){flat(x.l);flat(x.r);}else parts.push(x);})(p);
+      const live=parts.filter(x=>x.t!=="nil");
+      if(!live.length)return "0";
+      return live.map(x=>showWrapped(x,"choice")).join(" + ");}
+    case "par":{
+      const parts=[];(function flat(x){if(x.t==="par"){flat(x.l);flat(x.r);}else parts.push(x);})(p);
+      const live=parts.filter(x=>x.t!=="nil");
+      if(!live.length)return "0";
+      return live.map(x=>showWrapped(x,"par")).join(" | ");}
+    case "res":return showWrapped(p.p,"res")+" \\ {"+p.set.join(",")+"}";
+    case "rel":return showWrapped(p.p,"rel")+"["+Object.entries(p.map).map(([a,b])=>a+"->"+b).join(",")+"]";
+  }
+}
+function showWrapped(p,ctx){
+  const s=show(p);
+  const need=(ctx==="pre"&&(p.t==="choice"||p.t==="par"))||
+             (ctx==="choice"&&p.t==="choice")===false&&false||
+             (ctx==="par"&&p.t==="choice")||
+             ((ctx==="res"||ctx==="rel")&&(p.t==="choice"||p.t==="par"));
+  return need?"("+s+")":s;
+}
+/* Simplify 0 components so state identity is stable. */
+function simp(p){
+  switch(p.t){
+    case "choice":{const l=simp(p.l),r=simp(p.r);
+      if(l.t==="nil")return r;if(r.t==="nil")return l;return{t:"choice",l,r};}
+    case "par":{const l=simp(p.l),r=simp(p.r);
+      if(l.t==="nil")return r;if(r.t==="nil")return l;return{t:"par",l,r};}
+    case "pre":return{t:"pre",act:p.act,next:simp(p.next)};
+    case "res":return{t:"res",p:simp(p.p),set:p.set};
+    case "rel":return{t:"rel",p:simp(p.p),map:p.map};
+    default:return p;
+  }
+}
+function complement(act){
+  if(act==="tau")return null;
+  return act.startsWith("'")?act.slice(1):"'"+act;
+}
+function baseName(act){return act.startsWith("'")?act.slice(1):act;}
+/* One-step transitions per CCS SOS rules. Returns [{act,next}] (deduped by caller). */
+function transitions(p,defs,depth){
+  depth=depth||0;
+  if(depth>60)throw new Error("常數展開過深（未守衛的遞迴？）");
+  switch(p.t){
+    case "nil":return [];
+    case "pre":return [{act:p.act,next:simp(p.next)}];
+    case "const":{
+      if(!defs[p.name])throw new Error("未定義的常數 "+p.name);
+      return transitions(defs[p.name],defs,depth+1);}
+    case "choice":return transitions(p.l,defs,depth).concat(transitions(p.r,defs,depth));
+    case "par":{
+      const L=transitions(p.l,defs,depth),R=transitions(p.r,defs,depth),out=[];
+      L.forEach(tr=>out.push({act:tr.act,next:simp({t:"par",l:tr.next,r:p.r})}));
+      R.forEach(tr=>out.push({act:tr.act,next:simp({t:"par",l:p.l,r:tr.next})}));
+      L.forEach(a=>R.forEach(b=>{
+        if(complement(a.act)===b.act)
+          out.push({act:"tau",next:simp({t:"par",l:a.next,r:b.next})});}));
+      return out;}
+    case "res":{
+      const banned=new Set(p.set);
+      return transitions(p.p,defs,depth)
+        .filter(tr=>tr.act==="tau"||!banned.has(baseName(tr.act)))
+        .map(tr=>({act:tr.act,next:simp({t:"res",p:tr.next,set:p.set})}));}
+    case "rel":{
+      const ren=act=>{if(act==="tau")return "tau";
+        const out=act.startsWith("'"),base=baseName(act);
+        const nb=p.map[base]||base;return out?"'"+nb:nb;};
+      return transitions(p.p,defs,depth)
+        .map(tr=>({act:ren(tr.act),next:simp({t:"rel",p:tr.next,map:p.map})}));}
+  }
+  return [];
+}
+/* BFS LTS exploration with a state cap. States keyed by canonical string. */
+function explore(proc,defs,cap){
+  cap=cap||200;
+  const start=simp(proc);
+  const states=[start],index=new Map([[show(start),0]]),edges=[];
+  let truncated=false;
+  for(let i=0;i<states.length;i++){
+    const seenEdge=new Set();
+    for(const tr of transitions(states[i],defs)){
+      const key=show(tr.next);
+      let j=index.get(key);
+      if(j===undefined){
+        if(states.length>=cap){truncated=true;continue;}
+        j=states.length;states.push(tr.next);index.set(key,j);
+      }
+      const ek=tr.act+"->"+j;
+      if(!seenEdge.has(ek)){seenEdge.add(ek);edges.push({from:i,act:tr.act,to:j});}
+    }
+  }
+  const outDeg=states.map(()=>0);edges.forEach(e=>outDeg[e.from]++);
+  return {states:states.map(show),edges,truncated,
+          deadlocks:states.map((s,i)=>i).filter(i=>outDeg[i]===0)};
+}
+/* Partition refinement on a combined LTS. edges: [{from,act,to}], n states.
+   Returns {blocks:[[stateIdx...]], rounds:[blocks snapshots]} */
+function refine(n,edges){
+  let blockOf=new Array(n).fill(0);
+  const rounds=[];
+  const snapshot=()=>{const m=new Map();
+    blockOf.forEach((b,i)=>{if(!m.has(b))m.set(b,[]);m.get(b).push(i);});
+    return [...m.values()];};
+  rounds.push(snapshot());
+  for(let iter=0;iter<n+2;iter++){
+    const sig=new Map();
+    for(let i=0;i<n;i++)sig.set(i,new Map());
+    edges.forEach(e=>{
+      const m=sig.get(e.from);
+      if(!m.has(e.act))m.set(e.act,new Set());
+      m.get(e.act).add(blockOf[e.to]);
+    });
+    const keyOf=i=>{const m=sig.get(i);
+      return [...m.keys()].sort().map(a=>a+":{"+[...m.get(a)].sort((x,y)=>x-y).join(",")+"}").join(";");};
+    const groups=new Map();
+    for(let i=0;i<n;i++){
+      const k=blockOf[i]+"|"+keyOf(i);
+      if(!groups.has(k))groups.set(k,[]);
+      groups.get(k).push(i);
+    }
+    const next=new Array(n);let nb=0;
+    groups.forEach(g=>{g.forEach(i=>next[i]=nb);nb++;});
+    const changed=nb!==new Set(blockOf).size;
+    blockOf=next;
+    if(!changed)break;
+    rounds.push(snapshot());
+  }
+  return {blocks:snapshot(),blockOf,rounds};
+}
+function combine(ltsP,ltsQ){
+  const off=ltsP.states.length;
+  return {n:off+ltsQ.states.length,
+    labels:ltsP.states.concat(ltsQ.states),
+    edges:ltsP.edges.concat(ltsQ.edges.map(e=>({from:e.from+off,act:e.act,to:e.to+off}))),
+    offset:off};
+}
+function strongBisim(ltsP,ltsQ){
+  const c=combine(ltsP,ltsQ);
+  const r=refine(c.n,c.edges);
+  return {equivalent:r.blockOf[0]===r.blockOf[c.offset],blocks:r.blocks,blockOf:r.blockOf,rounds:r.rounds,labels:c.labels,offset:c.offset};
+}
+/* Tau saturation: weak edges P =a=> Q (a visible: tau* a tau*; tau: tau* incl. self). */
+function saturate(n,edges){
+  const tauAdj=Array.from({length:n},()=>[]);
+  edges.forEach(e=>{if(e.act==="tau")tauAdj[e.from].push(e.to);});
+  const closure=Array.from({length:n},(_,s)=>{
+    const seen=new Set([s]),stack=[s];
+    while(stack.length){const x=stack.pop();
+      tauAdj[x].forEach(y=>{if(!seen.has(y)){seen.add(y);stack.push(y);}});}
+    return seen;});
+  const out=new Map();
+  const add=(f,a,t)=>out.set(f+"|"+a+"|"+t,{from:f,act:a,to:t});
+  for(let s=0;s<n;s++){
+    closure[s].forEach(t=>add(s,"tau",t));
+    closure[s].forEach(mid=>{
+      edges.filter(e=>e.from===mid&&e.act!=="tau").forEach(e=>{
+        closure[e.to].forEach(t=>add(s,e.act,t));});
+    });
+  }
+  return [...out.values()];
+}
+function weakBisim(ltsP,ltsQ){
+  const c=combine(ltsP,ltsQ);
+  const r=refine(c.n,saturate(c.n,c.edges));
+  return {equivalent:r.blockOf[0]===r.blockOf[c.offset],blocks:r.blocks,blockOf:r.blockOf,rounds:r.rounds,labels:c.labels,offset:c.offset};
+}
+/* Bounded trace set (visible actions only), for contrast with bisimulation. */
+function traces(lts,maxLen){
+  maxLen=maxLen||4;
+  const adj=lts.states.map(()=>[]);
+  lts.edges.forEach(e=>adj[e.from].push(e));
+  const out=new Set([""]);
+  (function dfs(state,acc,depth){
+    if(depth>=maxLen)return;
+    adj[state].forEach(e=>{
+      const na=e.act==="tau"?acc:(acc?acc+" "+e.act:e.act);
+      if(e.act!=="tau")out.add(na);
+      dfs(e.to,na,depth+1);});
+  })(0,"",0);
+  return out;
+}
+
+/* ---------- UI ---------- */
+const $=id=>document.getElementById(id);
+const PRESETS={
+  choice:{defs:"",p:"a.(b.0 + c.0)",q:"a.b.0 + a.c.0"},
+  tau:{defs:"",p:"tau.a.0",q:"a.0"},
+  sync:{defs:"",p:"(a.0 | 'a.b.0) \\ {a}",q:"tau.b.0"},
+  buffer:{defs:"Buf = in.'out.Buf",p:"Buf",q:"in.'out.in.'out.Buf"},
+  vending:{defs:"",p:"coin.(tea.0 + coffee.0)",q:"coin.tea.0 + coin.coffee.0"}
+};
+const state={ltsP:null,ltsQ:null,cur:0,strong:null,weak:null};
+function run(){
+  try{
+    const defs=parseDefs($("defs").value);
+    const P=parseCCS($("procP").value),Q=parseCCS($("procQ").value);
+    const ltsP=explore(P,defs),ltsQ=explore(Q,defs);
+    const strong=strongBisim(ltsP,ltsQ),weak=weakBisim(ltsP,ltsQ);
+    Object.assign(state,{ltsP,ltsQ,cur:0,strong,weak});
+    const trP=traces(ltsP),trQ=traces(ltsQ);
+    const traceEq=trP.size===trQ.size&&[...trP].every(x=>trQ.has(x));
+    $("msg").innerHTML=
+      "強互模擬 P ~ Q："+(strong.equivalent?'<span class="ok">成立</span>':'<span class="bad">不成立</span>')+
+      "；弱互模擬 P ≈ Q："+(weak.equivalent?'<span class="ok">成立</span>':'<span class="bad">不成立</span>')+
+      "；長度 ≤4 的可見 trace 集合"+(traceEq?"相同":"不同")+"（trace 等價比互模擬弱）。"+
+      ((ltsP.truncated||ltsQ.truncated)?' <span class="bad">注意：狀態超過上限已截斷，結論僅供參考。</span>':"");
+    $("stats").innerHTML=
+      '<div class="stat">P 狀態 <b>'+ltsP.states.length+'</b>，轉移 <b>'+ltsP.edges.length+'</b></div>'+
+      '<div class="stat">Q 狀態 <b>'+ltsQ.states.length+'</b>，轉移 <b>'+ltsQ.edges.length+'</b></div>'+
+      '<div class="stat">P 無出邊狀態 <b>'+ltsP.deadlocks.map(i=>ltsP.states[i]).join("；")+'</b></div>'+
+      '<div class="stat">強分割區塊 <b>'+strong.blocks.length+'</b>（細化 '+strong.rounds.length+' 輪）</div>'+
+      '<div class="stat">弱分割區塊 <b>'+weak.blocks.length+'</b></div>';
+    const rows=ltsP.edges.map(e=>"<tr><td>P: "+esc(ltsP.states[e.from])+"</td><td>"+esc(e.act)+"</td><td>"+esc(ltsP.states[e.to])+"</td></tr>")
+      .concat(ltsQ.edges.map(e=>"<tr><td>Q: "+esc(ltsQ.states[e.from])+"</td><td>"+esc(e.act)+"</td><td>"+esc(ltsQ.states[e.to])+"</td></tr>"));
+    $("trans").querySelector("tbody").innerHTML=rows.join("")||'<tr><td colspan="3">（無轉移）</td></tr>';
+    const label=i=>i<strong.offset?"P:"+ltsP.states[i]:"Q:"+ltsQ.states[i-strong.offset];
+    $("blocks").innerHTML=strong.rounds.map((blocks,r)=>
+      "第 "+r+" 輪："+blocks.map(b=>"{"+b.map(label).join(" , ")+"}").join("  ")
+    ).map(esc).join("<br>");
+    drawLTS($("cvP"),ltsP);drawLTS($("cvQ"),ltsQ);renderSteps();
+  }catch(e){$("msg").innerHTML='<span class="bad">錯誤：'+esc(e.message)+'</span>';}
+}
+function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;");}
+function renderSteps(){
+  const lts=state.ltsP;if(!lts)return;
+  $("curP").textContent="目前："+lts.states[state.cur];
+  const outs=lts.edges.filter(e=>e.from===state.cur);
+  $("stepsP").innerHTML=outs.length?"":'<span class="mut">無出邊（停止／死結）。</span>';
+  outs.forEach(e=>{
+    const b=document.createElement("button");b.className="step";
+    b.textContent="—"+e.act+"→ "+lts.states[e.to];
+    b.addEventListener("click",()=>{state.cur=e.to;renderSteps();drawLTS($("cvP"),lts,state.cur);});
+    $("stepsP").appendChild(b);
+  });
+}
+function drawLTS(cv,lts,highlight){
+  if(!cv)return;const ctx=cv.getContext&&cv.getContext("2d");if(!ctx)return;
+  const W=cv.width,H=cv.height,n=lts.states.length;
+  ctx.clearRect(0,0,W,H);ctx.font="12px ui-monospace,monospace";ctx.textAlign="center";
+  const pos=lts.states.map((_,i)=>{
+    if(n===1)return{x:W/2,y:H/2};
+    const a=2*Math.PI*i/n-Math.PI/2;
+    return{x:W/2+Math.cos(a)*(W/2-90),y:H/2+Math.sin(a)*(H/2-55)};});
+  lts.edges.forEach(e=>{
+    const a=pos[e.from],b=pos[e.to];
+    ctx.strokeStyle="#5b6f9e";ctx.fillStyle="#a3aec9";ctx.lineWidth=1.4;
+    if(e.from===e.to){
+      ctx.beginPath();ctx.arc(a.x,a.y-26,16,0,7);ctx.stroke();
+      ctx.fillText(e.act,a.x,a.y-48);return;
+    }
+    const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy)||1;
+    const ux=dx/len,uy=dy/len;
+    ctx.beginPath();ctx.moveTo(a.x+ux*20,a.y+uy*20);ctx.lineTo(b.x-ux*24,b.y-uy*24);ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(b.x-ux*24,b.y-uy*24);
+    ctx.lineTo(b.x-ux*34-uy*5,b.y-uy*34+ux*5);
+    ctx.lineTo(b.x-ux*34+uy*5,b.y-uy*34-ux*5);
+    ctx.closePath();ctx.fillStyle="#5b6f9e";ctx.fill();
+    ctx.fillStyle="#6ee7a8";
+    ctx.fillText(e.act,(a.x+b.x)/2-uy*10,(a.y+b.y)/2+ux*10);
+  });
+  lts.states.forEach((s,i)=>{
+    const p=pos[i];
+    ctx.beginPath();ctx.arc(p.x,p.y,19,0,7);
+    ctx.fillStyle=i===highlight?"#14532d":(i===0?"#28335a":"#1b2033");ctx.fill();
+    ctx.strokeStyle=i===0?"#6ee7a8":"#7ab8ff";ctx.lineWidth=i===0?2.4:1.4;ctx.stroke();
+    ctx.fillStyle="#e9ecf7";ctx.fillText(String(i),p.x,p.y+4);
+    ctx.fillStyle="#a3aec9";
+    const label=s.length>26?s.slice(0,25)+"…":s;
+    ctx.fillText(label,p.x,p.y+34);
+  });
+}
+$("preset").addEventListener("change",()=>{
+  const p=PRESETS[$("preset").value];if(!p)return;
+  $("defs").value=p.defs;$("procP").value=p.p;$("procQ").value=p.q;run();
+});
+$("run").addEventListener("click",run);
+$("resetP").addEventListener("click",()=>{state.cur=0;renderSteps();if(state.ltsP)drawLTS($("cvP"),state.ltsP,0);});
+run();
+window.__app={parseCCS,parseDefs,show,simp,transitions,explore,refine,saturate,strongBisim,weakBisim,traces,complement,state,run,PRESETS};
+</script>
+</body>
+</html>
